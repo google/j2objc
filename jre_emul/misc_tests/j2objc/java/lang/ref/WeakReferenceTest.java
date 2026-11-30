@@ -39,7 +39,6 @@ import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import junit.framework.TestCase;
-import org.junit.Ignore;
 import org.junit.Test;
 
 /**
@@ -132,19 +131,22 @@ public class WeakReferenceTest extends TestCase {
     assertEquals("referent's hashCode() was called", 0, hashCodeCount[0]);
   }
 
-  @Ignore("b/433938552")
-  public void ignore_testConstantStringWeakReference() {
+  @Test
+  public void testConstantStringWeakReference() {
     for (@AutoreleasePool int i = 0; i < 1; i++) {
       weakRef = new WeakReference<>("constant-string");
     }
 
-    assertNotNull("weakRef with constant string was cleared", weakRef.get());
+    assertEquals("weakRef with constant string was cleared", "constant-string", weakRef.get());
   }
 
-  @Ignore("b/433938552")
-  public void ignore_testNonConstantStringWeakReference() {
+  @Test
+  public void testNonConstantStringWeakReference() {
     for (@AutoreleasePool int i = 0; i < 1; i++) {
-      weakRef = new WeakReference<>(new String("non-constant-string"));
+      String referent = new StringBuilder("non-constant-string").toString();
+      weakRef = new WeakReference<>(referent);
+      assertEquals("non-constant-string", weakRef.get());
+      assertSame(String.class, referent.getClass());
     }
 
     assertNull("weakRef with non-constant string wasn't cleared", weakRef.get());

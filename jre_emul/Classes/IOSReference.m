@@ -19,19 +19,22 @@
 
 #import "IOSReference.h"
 
-#import "IOSClass.h"
-#import "J2ObjC_source.h"
-#import "java/lang/ref/PhantomReference.h"
-#import "java/lang/ref/Reference.h"
-#import "java/lang/ref/SoftReference.h"
-
-#import <objc/runtime.h>
-#import <pthread.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
+#include <objc/runtime.h>
+#include <pthread.h>
+#include <string.h>
 
 #if TARGET_OS_MAC == 0
 #import <UIKit/UIApplication.h>
 #define SUPPORTS_SOFT_REFERENCES 1
 #endif
+
+#import "IOSClass.h"
+#import "J2ObjC_source.h"
+#import "java/lang/ref/PhantomReference.h"
+#import "java/lang/ref/Reference.h"
+#import "java/lang/ref/SoftReference.h"
 
 #if __has_feature(objc_arc)
 #error "IOSReference is not built with ARC"
@@ -64,18 +67,90 @@
 - (void)JavaLangRefReference_original_release;
 @end
 
+/**
+ * Associated-object observer for referents whose class cannot be dynamically subclassed.
+ */
+@interface IOSReferenceDeallocObserver : NSObject
+/** Raw pointer identity of the observed referent, used solely as a map key during teardown. */
+@property(nonatomic, readonly) const void *referentAddress;
+/** Observed referent if still alive, or nil once deallocation has begun. */
+@property(nonatomic, weak, readonly, nullable) id referent;
++ (instancetype)new NS_UNAVAILABLE;
+/** Initializes an observer bound to the given live referent. */
+- (instancetype)initWithReferent:(id)referent NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+/** Registers a reference to be notified when the referent deallocates. */
+- (void)addReference:(JavaLangRefReference *)reference;
+/** Unregisters a previously registered reference. */
+- (void)removeReference:(JavaLangRefReference *)reference;
+/** Returns YES if any currently registered live reference is a SoftReference. */
+- (BOOL)hasSoftReference;
+/** Returns all currently live registered references and clears internal storage. */
+- (NSArray<JavaLangRefReference *> *)takeLiveReferences;
+@end
+
+static void HandleObservedReferentDealloc(IOSReferenceDeallocObserver *observer);
+
+@implementation IOSReferenceDeallocObserver {
+  NSHashTable<JavaLangRefReference *> *_references;
+}
+
+- (instancetype)initWithReferent:(id)referent {
+  self = [super init];
+  if (self) {
+    _referentAddress = (const void *)referent;
+    _referent = referent;
+    _references = [[NSHashTable alloc]
+        initWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+               capacity:1];
+  }
+  return self;
+}
+
+- (void)dealloc {
+  HandleObservedReferentDealloc(self);
+  [_references release];
+  [super dealloc];
+}
+
+- (void)addReference:(JavaLangRefReference *)reference {
+  [_references addObject:reference];
+}
+
+- (void)removeReference:(JavaLangRefReference *)reference {
+  [_references removeObject:reference];
+}
+
+- (BOOL)hasSoftReference {
+  for (JavaLangRefReference *reference in _references) {
+    if ([reference isKindOfClass:[JavaLangRefSoftReference class]]) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+- (NSArray<JavaLangRefReference *> *)takeLiveReferences {
+  NSArray<JavaLangRefReference *> *liveReferences = _references.allObjects;
+  [_references removeAllObjects];
+  return liveReferences;
+}
+
+@end
 
 @implementation IOSReference
 
 static void AssociateReferenceWithReferent(id referent, JavaLangRefReference *reference);
-static void EnsureReferentSubclass(id referent);
-static void RemoveReferenceAssociation(id referent, JavaLangRefReference *reference);
+static bool EnsureReferentSubclass(id referent);
+static void RemoveReferenceAssociation(const void *referent, JavaLangRefReference *reference);
 static void RealReferentRelease(id referent);
 static void ReferentSubclassDealloc(id self, SEL _cmd);
 static void ReferentSubclassRelease(id self, SEL _cmd);
 static IOSClass *ReferentSubclassGetClass(id self, SEL _cmd);
 static void WhileLocked(void (^block)(void));
 static CFMutableSetRef CreateReferentSet(void);
+static bool ShouldUseAssociatedObjectTracking(Class cls);
+static void RegisterObservedReference(id referent, JavaLangRefReference *reference);
 
 // Global recursive mutux.
 static pthread_mutex_t reference_mutex;
@@ -89,50 +164,88 @@ static CFMutableDictionaryRef referent_subclass_map;
 // Set of all referent subclasses.
 static CFMutableSetRef referent_subclasses;
 
+// Maps associated-object-tracked referent addresses to non-retained observers.
+static CFMutableDictionaryRef referent_observers;
+
+// Cache of classes that use associated-object tracking instead of isa subclassing.
+static CFMutableSetRef associated_tracking_classes;
+
 // Set of all soft ref queue candidates. These are only released when
 // the runtime is notified of a low memory condition.
 static CFMutableSetRef soft_references;
 
 static bool in_low_memory_cleanup;
 
+// Key address for attaching IOSReferenceDeallocObserver to tracked referents.
+static const char kDeallocObserverAssociationKey = 0;
+
 + (void)initReferent:(JavaLangRefReference *)reference {
   WhileLocked(^{
-    id referent = JreLoadVolatileId(&reference->referent_);
-    if (referent) {
-      EnsureReferentSubclass(referent);
-      AssociateReferenceWithReferent(referent, reference);
+    id referent = (id)reference->referent_;
+    if (!referent || IsTaggedPointer(referent) || IsConstantObject(referent)) {
+      return;
     }
+    Class referentClass = object_getClass(referent);
+    if (ShouldUseAssociatedObjectTracking(referentClass) || !EnsureReferentSubclass(referent)) {
+      RegisterObservedReference(referent, reference);
+      return;
+    }
+    AssociateReferenceWithReferent(referent, reference);
   });
 }
 
-+ (id)getReferent:(JavaLangRefReference *)reference {
-  // The referent must be loaded under mutex to avoid a race with another
-  // thread that might be releasing the referent. We can't rely only on the
-  // volatile synchronization because it is a @Weak volatile, but WhileLocked
-  // will synchronize with the release implementation in the referent subclass.
-  __block id referent;
++ (nullable id)getReferent:(JavaLangRefReference *)reference {
+  // Load under mutex to synchronize with deallocation; associated-object-tracked referents use
+  // the observer's zeroing weak reference so a deallocating referent is never resurrected.
+  __block id referent = nil;
   WhileLocked(^{
-    // The volatile load ensures that the result is retained in this thread.
+    const void *referentAddress = (const void *)reference->referent_;
+    if (!referentAddress) {
+      return;
+    }
+    IOSReferenceDeallocObserver *observer =
+        (IOSReferenceDeallocObserver *)CFDictionaryGetValue(referent_observers, referentAddress);
+    if (observer) {
+      referent = observer.referent;
+      return;
+    }
+    // Either subclass-tracked (synchronized by reference_mutex) or immortal.
     referent = JreLoadVolatileId(&reference->referent_);
   });
   return referent;
 }
 
 + (void)clearReferent:(JavaLangRefReference *)reference {
+  __block id referentToRelease = nil;
   WhileLocked(^{
-    id referent = JreLoadVolatileId(&reference->referent_);
-    if (referent) {
-      RemoveReferenceAssociation(referent, reference);
-    }
+    const void *referentAddress = (const void *)reference->referent_;
+    // Clear referent_ first so any triggered deallocation sees this reference as cleared.
     JreAssignVolatileId(&reference->referent_, nil);
+    if (!referentAddress) {
+      return;
+    }
+    IOSReferenceDeallocObserver *observer =
+        (IOSReferenceDeallocObserver *)CFDictionaryGetValue(referent_observers, referentAddress);
+    if (observer) {
+      [observer removeReference:reference];
+      if ([reference isKindOfClass:[JavaLangRefSoftReference class]] &&
+          ![observer hasSoftReference] && CFSetContainsValue(soft_references, referentAddress)) {
+        referentToRelease = [(id)referentAddress retain];
+        CFSetRemoveValue(soft_references, referentAddress);
+      }
+      return;
+    }
+    RemoveReferenceAssociation(referentAddress, reference);
   });
+  [referentToRelease release];
 }
 
-+ (void)handleMemoryWarning:(NSNotification *)notification {
++ (void)handleMemoryWarning:(nullable NSNotification *)notification {
   WhileLocked(^{
     in_low_memory_cleanup = true;
-    CFRelease(soft_references);
+    CFMutableSetRef previousSoftReferences = soft_references;
     soft_references = CreateReferentSet();
+    CFRelease(previousSoftReferences);
     in_low_memory_cleanup = false;
   });
 }
@@ -149,6 +262,8 @@ static bool in_low_memory_cleanup;
     referent_subclasses = CreateReferentSet();
     referent_subclass_map =
         CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    referent_observers = CFDictionaryCreateMutable(nullptr, 0, nullptr, nullptr);
+    associated_tracking_classes = CFSetCreateMutable(nullptr, 0, nullptr);
     soft_references = CreateReferentSet();
 
 #ifdef SUPPORTS_SOFT_REFERENCES
@@ -214,7 +329,7 @@ static inline bool IsTaggedPointer(id obj) {
 #pragma clang diagnostic pop
 #undef TAG_MASK
 
-+ (BOOL)isTaggedPointer:(id)pointer {
++ (BOOL)isTaggedPointer:(nullable id)pointer {
   return IsTaggedPointer(pointer);
 }
 
@@ -229,50 +344,157 @@ static inline bool IsTaggedPointer(id obj) {
 // Note that we expect tagged pointers to also be "constant" in this test,
 // but have an addition check above.
 static inline bool IsConstantObject(id obj) {
-  if ([obj isKindOfClass:[IOSClass class]]) {
+  if ([obj isKindOfClass:[IOSClass class]] || obj == (id)kCFBooleanTrue ||
+      obj == (id)kCFBooleanFalse) {
     return true;
   }
   NSUInteger retainCount = [obj retainCount];
   return retainCount == NSUIntegerMax || retainCount == NSIntegerMax;
 }
 
-// Create a custom subclass for specified referent class.
+/** Returns true if cls inherits from a CoreFoundation/Foundation bridged or cluster root class. */
+static bool IsFoundationClusterClass(Class cls) {
+  static CFSetRef clusterBaseClasses = nullptr;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    const void *classes[] = {
+        [NSString class],     [NSValue class],
+        [NSData class],       [NSArray class],
+        [NSDictionary class], [NSSet class],
+        [NSOrderedSet class], [NSDate class],
+        [NSURL class],        [NSAttributedString class],
+        [NSError class],      [NSCharacterSet class],
+        [NSTimeZone class],   [NSLocale class],
+        [NSCalendar class],
+    };
+    clusterBaseClasses =
+        CFSetCreate(nullptr, classes, sizeof(classes) / sizeof(classes[0]), nullptr);
+  });
+  for (Class current = cls; current != Nil; current = class_getSuperclass(current)) {
+    if (CFSetContainsValue(clusterBaseClasses, current)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if cls must use an associated observer instead of dynamic isa subclassing
+ * (toll-free bridged, private runtime, or KVO classes). Caller must hold reference_mutex.
+ */
+static bool ShouldUseAssociatedObjectTracking(Class cls) {
+  if (!cls || class_isMetaClass(cls) || CFSetContainsValue(associated_tracking_classes, cls)) {
+    return true;
+  }
+  if (CFDictionaryContainsKey(referent_subclass_map, cls) ||
+      CFSetContainsValue(referent_subclasses, cls)) {
+    return false;
+  }
+  const char *className = class_getName(cls);
+  static const char kKVOPrefix[] = "NSKVONotifying_";
+  bool requiresObserver = !className || className[0] == '_' ||
+                          strncmp(className, kKVOPrefix, sizeof(kKVOPrefix) - 1) == 0 ||
+                          IsFoundationClusterClass(cls);
+  if (requiresObserver) {
+    CFSetAddValue(associated_tracking_classes, cls);
+  }
+  return requiresObserver;
+}
+
+/**
+ * Registers reference with an associated observer on referent, retaining referent in
+ * soft_references for SoftReferences. Caller must hold reference_mutex.
+ */
+static void RegisterObservedReference(id referent, JavaLangRefReference *reference) {
+  IOSReferenceDeallocObserver *observer =
+      (IOSReferenceDeallocObserver *)CFDictionaryGetValue(referent_observers, referent);
+  if (!observer) {
+    observer = [[IOSReferenceDeallocObserver alloc] initWithReferent:referent];
+    objc_setAssociatedObject(referent, &kDeallocObserverAssociationKey, observer,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CFDictionarySetValue(referent_observers, referent, observer);
+    [observer release];
+  }
+  [observer addReference:reference];
+  if ([reference isKindOfClass:[JavaLangRefSoftReference class]] && !in_low_memory_cleanup) {
+    CFSetAddValue(soft_references, referent);
+  }
+}
+
+/**
+ * Clears and enqueues all live references registered with observer after referent deallocation.
+ * Enqueueing runs outside reference_mutex to avoid lock-order inversions.
+ */
+static void HandleObservedReferentDealloc(IOSReferenceDeallocObserver *observer) {
+  @autoreleasepool {
+    __block NSArray<JavaLangRefReference *> *liveReferences = nil;
+    WhileLocked(^{
+      const void *referentAddress = observer.referentAddress;
+      if (CFDictionaryGetValue(referent_observers, referentAddress) == (const void *)observer) {
+        CFDictionaryRemoveValue(referent_observers, referentAddress);
+      }
+      liveReferences = [observer takeLiveReferences];
+      for (JavaLangRefReference *reference in liveReferences) {
+        JreAssignVolatileId(&reference->referent_, nil);
+      }
+    });
+    for (JavaLangRefReference *reference in liveReferences) {
+      [reference enqueue];
+    }
+  }
+}
+
+/**
+ * Creates a dynamic subclass for cls with hooked dealloc, release, and java_getClass methods, or
+ * returns Nil if cls cannot be dynamically subclassed.
+ */
 static Class CreateReferentSubclass(Class cls) {
-  NSString *newName = [NSString stringWithFormat: @"%s_ReferentSubclass", class_getName(cls)];
-  Class subclass = objc_allocateClassPair(cls, [newName UTF8String], 0);
   Method dealloc = class_getInstanceMethod(cls, @selector(dealloc));
-  class_addMethod(subclass, @selector(dealloc), (IMP) ReferentSubclassDealloc,
-                  method_getTypeEncoding(dealloc));
   Method release = class_getInstanceMethod(cls, @selector(release));
-  class_addMethod(subclass, @selector(release), (IMP) ReferentSubclassRelease,
-                  method_getTypeEncoding(release));
   Method getClass = class_getInstanceMethod(cls, @selector(java_getClass));
-  class_addMethod(subclass, @selector(java_getClass), (IMP) ReferentSubclassGetClass,
+  if (!dealloc || !release || !getClass) {
+    return Nil;
+  }
+  NSString *newName = [NSString stringWithFormat:@"%s_ReferentSubclass", class_getName(cls)];
+  Class subclass = objc_allocateClassPair(cls, newName.UTF8String, 0);
+  if (!subclass) {
+    return Nil;
+  }
+  class_addMethod(subclass, @selector(dealloc), (IMP)ReferentSubclassDealloc,
+                  method_getTypeEncoding(dealloc));
+  class_addMethod(subclass, @selector(release), (IMP)ReferentSubclassRelease,
+                  method_getTypeEncoding(release));
+  class_addMethod(subclass, @selector(java_getClass), (IMP)ReferentSubclassGetClass,
                   method_getTypeEncoding(getClass));
   objc_registerClassPair(subclass);
   return subclass;
 }
 
-
-// Checks whether a referent subclass exists, and creates one if
-// it doesn't. The exception is for constants, which are never
-// dealloced and tagged pointers, which should not have their isa
-// swapped. Caller must hold the mutex.
-static void EnsureReferentSubclass(id referent) {
-  if (!GetReferentSubclass(referent) && !IsTaggedPointer(referent) && !IsConstantObject(referent)) {
-    Class cls = object_getClass(referent);
-    Class subclass = (Class)CFDictionaryGetValue(referent_subclass_map, cls);
-    if (!subclass) {
-      subclass = CreateReferentSubclass(cls);
-      CFDictionaryAddValue(referent_subclass_map, cls, subclass);
-      CFSetAddValue(referent_subclasses, subclass);
-    }
-    if (class_getSuperclass(subclass) == cls) {
-      object_setClass(referent, subclass);
-    }
+/**
+ * Ensures referent uses a dynamic subclass, or returns false if unavailable. Caller must hold
+ * reference_mutex.
+ */
+static bool EnsureReferentSubclass(id referent) {
+  if (GetReferentSubclass(referent)) {
+    return true;
   }
+  Class cls = object_getClass(referent);
+  Class subclass = (Class)CFDictionaryGetValue(referent_subclass_map, cls);
+  if (!subclass) {
+    subclass = CreateReferentSubclass(cls);
+    if (!subclass) {
+      CFSetAddValue(associated_tracking_classes, cls);
+      return false;
+    }
+    CFDictionaryAddValue(referent_subclass_map, cls, subclass);
+    CFSetAddValue(referent_subclasses, subclass);
+  }
+  if (class_getSuperclass(subclass) == cls) {
+    object_setClass(referent, subclass);
+    return true;
+  }
+  return false;
 }
-
 
 // Returns the referent's original class. Caller must hold the mutex.
 static Class GetRealSuperclass(id obj) {
@@ -310,7 +532,7 @@ static bool hasSoftReference(CFMutableSetRef set) {
 
 // Remove the association between a referent and all of its references. Caller
 // must hold the mutex
-static void RemoveReferenceAssociation(id referent, JavaLangRefReference *reference) {
+static void RemoveReferenceAssociation(const void *referent, JavaLangRefReference *reference) {
   CFMutableSetRef set = (CFMutableSetRef)CFDictionaryGetValue(weak_refs_map, referent);
   if (set) {
     CFSetRemoveValue(set, reference);
@@ -319,7 +541,6 @@ static void RemoveReferenceAssociation(id referent, JavaLangRefReference *refere
     }
   }
 }
-
 
 // Invoke a referent subclass's original release method.
 static void RealReferentDealloc(id referent) {

@@ -24,23 +24,31 @@
 
 @class JavaLangRefReference;
 
-// Helper class for java.lang.ref.Reference. It uses method swizzling
-// to hook the referent object's dealloc method, so the reference's
-// field is zeroed and, optionally, a copy of the referent is queued
-// in the associated reference queue.
+NS_ASSUME_NONNULL_BEGIN
+
+/**
+ * Native runtime support for java.lang.ref.Reference subclasses, tracking referent lifetime via
+ * dynamic subclassing or an associated deallocation observer for non-subclassable classes.
+ */
 @interface IOSReference : NSObject
 
-// Methods should only be called by java.lang.ref.Reference.
+/** Registers reference to observe its current referent's lifetime. */
 + (void)initReferent:(JavaLangRefReference *)reference;
-+ (id)getReferent:(JavaLangRefReference *)reference;
+
+/** Returns the referent if it is still alive, or nil if it has been cleared or deallocated. */
++ (nullable id)getReferent:(JavaLangRefReference *)reference;
+
+/** Clears reference's referent pointer and unregisters it from referent lifetime tracking. */
 + (void)clearReferent:(JavaLangRefReference *)reference;
 
-// Test-only method to fake a low-memory condition.
-+ (void)handleMemoryWarning:(NSNotification *)notification;
+/** Releases softly reachable referents in response to a low-memory notification. */
++ (void)handleMemoryWarning:(nullable NSNotification *)notification;
 
-// Test-only method to check tagged pointer detection.
-+ (BOOL)isTaggedPointer:(id)pointer;
+/** Returns YES if pointer is encoded as an Objective-C tagged pointer. */
++ (BOOL)isTaggedPointer:(nullable id)pointer;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif // _IOSREFERENCE_H_
