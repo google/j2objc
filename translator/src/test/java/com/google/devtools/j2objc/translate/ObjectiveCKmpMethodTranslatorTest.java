@@ -1159,9 +1159,9 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (ComGoogleCommonCollectImmutableList<NSString *> *)getItems;
+        #endif
 
         @end
         """);
@@ -2901,11 +2901,11 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (void)setItemsWithComGoogleCommonCollectImmutableList:(ComGoogleCommonCollectImmutableList<NSString *> *)items;
 
         - (ComGoogleCommonCollectImmutableList<NSString *> *)getItems;
+        #endif
 
         @end
         """);
@@ -3068,9 +3068,9 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (ComGoogleCommonCollectImmutableList<NSString *> *)echoItemsWithComGoogleCommonCollectImmutableList:(ComGoogleCommonCollectImmutableList<NSString *> *)items;
+        #endif
 
         @end
         """);
@@ -3305,9 +3305,9 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (ComGoogleCommonCollectImmutableList<NSString *> *)fetchWithComGoogleCommonCollectImmutableList:(ComGoogleCommonCollectImmutableList<NSString *> *)items;
+        #endif
 
         @end
         """);
@@ -3372,9 +3372,9 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (ComGoogleCommonCollectImmutableList<NSString *> *)fetchWithComGoogleCommonCollectImmutableList:(ComGoogleCommonCollectImmutableList<NSString *> *)items;
+        #endif
 
         @end
         """);
@@ -3441,9 +3441,9 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (ComGoogleCommonCollectImmutableList<NSString *> *)fetchWithComGoogleCommonCollectImmutableList:(ComGoogleCommonCollectImmutableList<NSString *> *)items;
+        #endif
 
         @end
         """);

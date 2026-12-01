@@ -968,8 +968,8 @@ public class TypeDeclarationGenerator extends TypeGenerator {
         newline();
         println("#if !defined(__swift__)");
         println("@optional");
-        println("#endif");
         printDeclarations(optionalDecls);
+        println("#endif");
       }
       return;
     }

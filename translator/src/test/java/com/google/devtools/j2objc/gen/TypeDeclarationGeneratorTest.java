@@ -1215,9 +1215,9 @@ public class TypeDeclarationGeneratorTest extends GenerationTest {
 
         #if !defined(__swift__)
         @optional
-        #endif
 
         - (void)optionalMethod;
+        #endif
 
         @end
         """);
