@@ -1695,14 +1695,17 @@ public class TreeConverter {
         break;
       case "JAVADOC":
       case "JAVADOC_BLOCK":
+      case "JAVADOC_LINE":
         comment = convertJavadocComment(path);
         break;
       case "LINE":
-      case "JAVADOC_LINE":
         comment = new LineComment();
         break;
       default:
         throw new AssertionError("unknown comment type: " + javacComment.getStyle().name());
+    }
+    if (comment == null) {
+      return null;
     }
     int startPos = javacComment.getSourcePos(0);
     int endPos = startPos + javacComment.getText().length();

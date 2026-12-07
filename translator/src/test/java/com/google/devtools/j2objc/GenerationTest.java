@@ -837,6 +837,14 @@ public abstract class GenerationTest extends TestCase {
     }
   }
 
+  protected void testOnJava23OrAbove(TestLambda test) throws IOException {
+    if (Runtime.version().feature() >= 23) {
+      SourceVersion.setMaxSupportedVersion(SourceVersion.JAVA_23);
+      options.setSourceVersion(SourceVersion.JAVA_23);
+      test.run();
+    }
+  }
+
   protected void testOnJava25OrAbove(TestLambda test) throws IOException {
     if (Runtime.version().feature() >= 25) {
       SourceVersion.setMaxSupportedVersion(SourceVersion.JAVA_25);
