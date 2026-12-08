@@ -22,13 +22,17 @@ import com.google.devtools.j2objc.ast.TagElement;
 import com.google.devtools.j2objc.ast.TagElement.TagKind;
 import com.google.devtools.j2objc.ast.TextElement;
 import com.google.devtools.j2objc.ast.TreeNode;
+import com.google.devtools.j2objc.ast.TreeUtil;
 import com.google.devtools.j2objc.util.ElementUtil;
 import com.google.devtools.j2objc.util.NameTable;
 import java.text.BreakIterator;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.VariableElement;
 
@@ -76,44 +80,54 @@ public class JavadocGenerator extends AbstractSourceGenerator {
   }
 
   private void printDocComment(Javadoc javadoc) {
-    if (javadoc != null) {
-      printIndent();
+    if (javadoc == null) {
+      return;
+    }
+    if (javadoc.isMarkdown()) {
+      printMarkdownDocComment(javadoc);
+    } else {
+      printHeaderDocComment(javadoc);
+    }
+  }
 
-      // Use HeaderDoc doc-comment start, which is compatible with Xcode Quick Help and Doxygen.
-      println("/*!");
+  /** Prints a traditional doc comment as a HeaderDoc comment. */
+  private void printHeaderDocComment(Javadoc javadoc) {
+    printIndent();
 
-      List<TagElement> tags = javadoc.getTags();
-      for (TagElement tag : tags) {
-        if (tag.getTagKind() == TagKind.DESCRIPTION) {
-          String description = printTagFragments(tag.getFragments());
-          boolean printAsIs = description.startsWith("@code");
+    // Use HeaderDoc doc-comment start, which is compatible with Xcode Quick Help and Doxygen.
+    println("/*!");
 
-          // Extract first sentence from description.
-          BreakIterator iterator = BreakIterator.getSentenceInstance(Locale.US);
-          iterator.setText(description.toString());
-          int start = iterator.first();
-          int end = iterator.next();
-          if (end != BreakIterator.DONE && !printAsIs) {
-            // Print brief tag first, since Quick Help shows it first. This makes the
-            // generated source easier to review.
-            printDocLine(String.format("@brief %s", description.substring(start, end)).trim());
-            String remainder = description.substring(end);
-            if (!remainder.isEmpty()) {
-              printDocLine(remainder);
-            }
-          } else {
-            printDocLine(description);
-         }
-        } else {
-          String doc = printTag(tag);
-          if (!doc.isEmpty()) {
-            printDocLine(doc);
+    List<TagElement> tags = javadoc.getTags();
+    for (TagElement tag : tags) {
+      if (tag.getTagKind() == TagKind.DESCRIPTION) {
+        String description = printTagFragments(tag.getFragments());
+        boolean printAsIs = description.startsWith("@code");
+
+        // Extract first sentence from description.
+        BreakIterator iterator = BreakIterator.getSentenceInstance(Locale.US);
+        iterator.setText(description.toString());
+        int start = iterator.first();
+        int end = iterator.next();
+        if (end != BreakIterator.DONE && !printAsIs) {
+          // Print brief tag first, since Quick Help shows it first. This makes the
+          // generated source easier to review.
+          printDocLine(String.format("@brief %s", description.substring(start, end)).trim());
+          String remainder = description.substring(end);
+          if (!remainder.isEmpty()) {
+            printDocLine(remainder);
           }
+        } else {
+          printDocLine(description);
+        }
+      } else {
+        String doc = printTag(tag);
+        if (!doc.isEmpty()) {
+          printDocLine(doc);
         }
       }
-      printIndent();
-      println(" */");
     }
+    printIndent();
+    println(" */");
   }
 
   private void printDocLine(String line) {
@@ -122,6 +136,157 @@ public class JavadocGenerator extends AbstractSourceGenerator {
       print(' ');
     }
     println(line);
+  }
+
+  /**
+   * Prints a Markdown ({@code ///}) doc comment as an Objective-C Markdown doc comment, the format
+   * read by Xcode and DocC: the description is copied as is, and block tags become fields such as
+   * {@code - Parameter name: description} and {@code - Returns: description}.
+   */
+  private void printMarkdownDocComment(Javadoc javadoc) {
+    String description = "";
+    List<String> fields = new ArrayList<>();
+    for (TagElement tag : javadoc.getTags()) {
+      if (tag.getTagKind() == TagKind.DESCRIPTION) {
+        description = printMarkdownFragments(tag.getFragments());
+      } else {
+        String field = printMarkdownField(tag);
+        if (field != null) {
+          fields.add(field);
+        }
+      }
+    }
+    if (!description.isEmpty() && !fields.isEmpty()) {
+      // Separate the fields from the description with a blank line.
+      description += "\n\n";
+    }
+    String comment = description + String.join("\n", fields);
+    if (comment.isEmpty()) {
+      return;
+    }
+    for (String line : comment.split("\n", -1)) {
+      // A trailing backslash would splice the next line into the comment (even if followed by
+      // spaces), so write trailing backslashes as HTML entities, keeping in mind that an escaped
+      // backslash ("\\") stands for one backslash.
+      Matcher backslashes = TRAILING_BACKSLASHES.matcher(line);
+      if (backslashes.find()) {
+        line =
+            line.substring(0, backslashes.start())
+                + "&#92;".repeat((backslashes.group(1).length() + 1) / 2);
+      }
+      printIndent();
+      println(line.isEmpty() ? "///" : "/// " + line);
+    }
+  }
+
+  private static final Pattern TRAILING_BACKSLASHES = Pattern.compile("(\\\\+)\\s*$");
+
+  /** Returns the Markdown field for a block tag, or null if the tag shouldn't be printed. */
+  private String printMarkdownField(TagElement tag) {
+    TagKind kind = tag.getTagKind();
+    List<TreeNode> fragments = tag.getFragments();
+    String name = fragments.isEmpty() ? "" : printMarkdownFragments(fragments.subList(0, 1)).trim();
+    boolean isSeeReference = kind == TagKind.SEE && REFERENCE.matcher(name).matches();
+    if (!fragments.isEmpty()
+        && (kind == TagKind.PARAM || kind == TagKind.THROWS || isSeeReference)) {
+      // The first fragment is the parameter name, the exception type or the referenced element.
+      fragments = fragments.subList(1, fragments.size());
+    }
+    // Indent non-blank continuation lines so that they belong to the field.
+    String text = printMarkdownFragments(fragments).trim().replaceAll("\n(?=.)", "\n  ");
+    String label =
+        switch (kind) {
+          case PARAM -> name.isEmpty() ? null : "Parameter " + name + ":";
+          case RETURN -> "Returns:";
+          case SEE -> "SeeAlso:";
+          case SINCE -> "Since:";
+          case AUTHOR -> "Author:";
+          case VERSION -> "Version:";
+          case THROWS -> "Throws:";
+          // @deprecated is translated as an attribute, and unknown tags are skipped.
+          default -> null;
+        };
+    if (kind == TagKind.THROWS) {
+      text = (codeSpan(name) + " " + text).trim();
+    } else if (isSeeReference) {
+      // The reference can be followed by a label.
+      text = (codeSpan(formatReference(name)) + " " + text).trim();
+    }
+    return label == null || text.isEmpty() ? null : "- " + label + " " + text;
+  }
+
+  /**
+   * Prints the fragments of a Markdown doc comment, starting a new line for each source line so
+   * that blank lines are kept.
+   */
+  private String printMarkdownFragments(List<TreeNode> fragments) {
+    StringBuilder sb = new StringBuilder();
+    int lineNo = fragments.isEmpty() ? 0 : fragments.get(0).getLineNumber();
+    for (TreeNode fragment : fragments) {
+      for (; lineNo < fragment.getLineNumber(); lineNo++) {
+        sb.append('\n');
+      }
+      String text =
+          switch (fragment) {
+            case TagElement tag -> printMarkdownInlineTag(tag);
+            // Escape "@" so that clang doesn't parse it as a documentation command.
+            case TextElement textElement -> textElement.getText().replace("@", "@@");
+            case SimpleName name
+                when name.getElement() != null && ElementUtil.isVariable(name.getElement()) ->
+                NameTable.getDocCommentVariableName((VariableElement) name.getElement());
+            default -> fragment.toString().trim();
+          };
+      sb.append(text);
+      // An inline tag can span several lines, so continue on its last line.
+      lineNo = Math.max(lineNo, endLineNumber(fragment));
+    }
+    return sb.toString();
+  }
+
+  private static int endLineNumber(TreeNode node) {
+    CompilationUnit unit = TreeUtil.getCompilationUnit(node);
+    return unit == null
+        ? node.getLineNumber()
+        : unit.getLineNumber(node.getStartPosition() + node.getLength() - 1);
+  }
+
+  /** Prints an inline tag of a Markdown doc comment, such as {@code {@link ...}}, as Markdown. */
+  private String printMarkdownInlineTag(TagElement tag) {
+    String text = printMarkdownFragments(tag.getFragments());
+    return switch (tag.getTagKind()) {
+      case CODE -> codeSpan(text);
+      case LINK -> codeSpan(formatReference(text.trim()));
+      case LINKPLAIN -> formatReference(text.trim());
+      case LITERAL -> text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+      default -> text;
+    };
+  }
+
+  // A reference to a program element, such as "Foo", "#bar" or "Foo#bar(int)".
+  private static final Pattern REFERENCE = Pattern.compile("[\\w.$#]+(\\([^)]*\\))?");
+
+  /**
+   * Formats a reference such as "Foo#bar" as "Foo.bar", and "#bar" as "bar". Other text, such as a
+   * link label, is kept as is.
+   */
+  private static String formatReference(String text) {
+    if (!REFERENCE.matcher(text).matches()) {
+      return text;
+    }
+    return (text.startsWith("#") ? text.substring(1) : text).replace('#', '.');
+  }
+
+  /** Returns a Markdown code span, delimited by a run of backticks that isn't in the code. */
+  private static String codeSpan(String code) {
+    if (code.isEmpty()) {
+      return "";
+    }
+    String fence = "`";
+    while (code.contains(fence)) {
+      fence += "`";
+    }
+    // Pad code that contains backticks so that they aren't taken as part of the delimiter.
+    return fence.length() > 1 ? fence + " " + code + " " + fence : fence + code + fence;
   }
 
   private String printTag(TagElement tag) {

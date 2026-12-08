@@ -381,4 +381,300 @@ public class JavadocGeneratorTest extends GenerationTest {
         """);
     assertNotInTranslation(translation, "@brief");
   }
+
+  public void testMarkdownDocComments() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Class doc for `Test` and [Test].
+                  ///
+                  /// @param <T> ignored type param
+                  class Test<T> {
+                    /// Field doc.
+                    int i;
+
+                    /// Method doc.
+                    ///
+                    /// @param foo Unused.
+                    /// @param out Renamed reserved name.
+                    /// @return always `false`.
+                    /// @throws IllegalStateException if called twice.
+                    /// @see #i
+                    /// @deprecated use something else
+                    @Deprecated
+                    boolean test(int foo, int out) {
+                      return false;
+                    }
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /// Class doc for `Test` and `Test`.
+              @interface Test : NSObject {
+               @public
+                /// Field doc.
+                int32_t i_;
+              }
+              """);
+          assertTranslatedLines(
+              translation,
+              """
+              /// Method doc.
+              ///
+              /// - Parameter foo: Unused.
+              /// - Parameter outArg: Renamed reserved name.
+              /// - Returns: always `false`.
+              /// - Throws: `IllegalStateException` if called twice.
+              /// - SeeAlso: `i`
+              - (bool)testWithInt:(int32_t)foo
+              """);
+          assertNotInTranslation(translation, "use something else");
+          assertNotInTranslation(translation, "/*!");
+        });
+  }
+
+  public void testMarkdownInlineTags() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Uses {@link Test#bar}, {@linkplain #bar bar}, {@code x}, and {@literal <T>}.
+                  /// Adjacent links: [Test] [#bar] {@link Test} {@link #bar}.
+                  class Test {
+                    void bar() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /// Uses `Test.bar`, bar, `x`, and &lt;T&gt;.
+              /// Adjacent links: `Test` `bar` `Test` `bar`.
+              @interface Test : NSObject
+              """);
+        });
+  }
+
+  public void testMarkdownBlocksAndBlankLines() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Summary sentence.
+                  ///
+                  /// Second paragraph.
+                  ///
+                  /// ```java
+                  /// class Foo {
+                  ///   int bar;
+                  /// }
+                  /// ```
+                  ///
+                  /// - Bullet item.
+                  ///
+                  ///     int indented = 1;
+                  class Test {
+                    /// # Heading
+                    ///
+                    /// > Quoted text.
+                    void foo() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertInTranslation(
+              translation,
+              """
+              /// Summary sentence.
+              ///
+              /// Second paragraph.
+              ///
+              /// ```java
+              /// class Foo {
+              ///   int bar;
+              /// }
+              /// ```
+              ///
+              /// - Bullet item.
+              ///
+              ///     int indented = 1;
+              @interface Test : NSObject
+              """);
+          assertInTranslation(
+              translation,
+              """
+              /// # Heading
+              ///
+              /// > Quoted text.
+              - (void)foo;
+              """);
+        });
+  }
+
+  public void testMarkdownEscaping() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Matches `foo/*/bar` and `/** doc */`, plus *@/.
+                  /// Use `<pre>` and `<style>` literally.
+                  /// @@NotATag and email@example.com.
+                  /// Ends with an escaped backslash\\\\
+                  /// Ends with a hard line break\\
+                  class Test {}
+                  """,
+                  "Test",
+                  "Test.h");
+          assertInTranslation(
+              translation,
+              """
+              /// Matches `foo/*/bar` and `/** doc */`, plus */.
+              /// Use `<pre>` and `<style>` literally.
+              /// @@NotATag and email@@example.com.
+              /// Ends with an escaped backslash&#92;
+              /// Ends with a hard line break&#92;
+              @interface Test : NSObject
+              """);
+        });
+  }
+
+  public void testMarkdownMultilineTags() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  class Test {
+                    /// Uses {@code a
+                    /// b} after.
+                    ///
+                    /// @param foo Uses {@code x} here
+                    /// and continues here.
+                    void test(int foo) {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /// Uses `a
+              /// b` after.
+              ///
+              /// - Parameter foo: Uses `x` here
+              ///   and continues here.
+              - (void)testWithInt:(int32_t)foo;
+              """);
+        });
+  }
+
+  public void testMarkdownLinksSeeAndReturn() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  class Test {
+                    /// [Test] starts this comment.
+                    /// [#foo] starts this line, unlike [issue #42][Test].
+                    /// Then [a link
+                    /// label][Test] spans lines.
+                    void foo() {}
+
+                    /// {@return the count
+                    /// of items} Counts with {@code a``b}, {@code } and:
+                    /// {@code x++;
+                    /// x++;}
+                    ///
+                    /// @see #foo the foo method
+                    /// @see "A
+                    /// book"
+                    int count() {
+                      return 0;
+                    }
+
+                    /// {@code
+                    ///   foo();
+                    /// }
+                    /// Next.
+                    void bar() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /// `Test` starts this comment.
+              /// `foo` starts this line, unlike issue #42.
+              /// Then a link
+              /// label spans lines.
+              - (void)foo;
+              """);
+          assertTranslatedLines(
+              translation,
+              """
+              /// Returns the count
+              /// of items. Counts with ``` a``b ```,  and:
+              /// `x++;
+              /// x++;`
+              ///
+              /// - SeeAlso: `foo` the foo method
+              /// - SeeAlso: "A
+              ///   book"
+              - (int32_t)count;
+              """);
+          assertTranslatedLines(
+              translation,
+              """
+              /// `  foo();`
+              /// Next.
+              - (void)bar;
+              """);
+        });
+  }
+
+  public void testMarkdownEmptyAndPlainLineComment() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  ///
+                  class Test {
+                    // Plain comment, not Javadoc.
+                    void foo() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertNotInTranslation(translation, "///");
+          assertNotInTranslation(translation, "Plain comment");
+        });
+  }
+
+  public void testMarkdownPackageInfoDoc() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          addSourcesToSourcepaths();
+          String translation =
+              translateSourceFile(
+                  """
+                  /// A Markdown package doc comment.
+                  package foo.bar;
+                  """,
+                  "package-info",
+                  "foo/bar/package-info.h");
+          assertInTranslation(translation, "/// A Markdown package doc comment.\n");
+        });
+  }
 }

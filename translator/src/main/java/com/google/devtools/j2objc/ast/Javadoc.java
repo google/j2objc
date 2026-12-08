@@ -22,12 +22,14 @@ import java.util.List;
 public class Javadoc extends Comment {
 
   private ChildList<TagElement> tags = ChildList.create(TagElement.class, this);
+  private boolean markdown;
 
   public Javadoc() {}
 
   public Javadoc(Javadoc other) {
     super(other);
     tags.copyFrom(other.getTags());
+    markdown = other.markdown;
   }
 
   @Override
@@ -41,6 +43,15 @@ public class Javadoc extends Comment {
   
   public Javadoc addTag(TagElement tag) {
     tags.add(tag);
+    return this;
+  }
+
+  public boolean isMarkdown() {
+    return markdown;
+  }
+
+  public Javadoc setMarkdown(boolean markdown) {
+    this.markdown = markdown;
     return this;
   }
 
