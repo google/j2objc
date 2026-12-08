@@ -381,4 +381,205 @@ public class JavadocGeneratorTest extends GenerationTest {
         """);
     assertNotInTranslation(translation, "@brief");
   }
+
+  public void testMarkdownBasicDocComments() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Class doc for `Test` and [Test].
+                  ///
+                  /// @param <T> ignored type param
+                  class Test<T> {
+                    /// Field javadoc.
+                    int i;
+
+                    /// Method javadoc.
+                    ///
+                    /// @param foo Unused.
+                    /// @param out Renamed reserved name.
+                    /// @return always `false`.
+                    /// @see #i
+                    /// @deprecated use something else
+                    @Deprecated
+                    boolean test(int foo, int out) {
+                      return false;
+                    }
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /*!
+               @brief Class doc for <code>Test</code> and <code>Test</code>.
+               */
+              """);
+          assertInTranslation(translation, "@brief Field javadoc.");
+          assertTranslatedLines(
+              translation,
+              """
+              /*!
+               @brief Method javadoc.
+               @param foo Unused.
+               @param outArg Renamed reserved name.
+               @return always <code>false</code>.
+               - seealso: #i
+               */
+              """);
+          assertNotInTranslation(translation, "<T>");
+          assertNotInTranslation(translation, "use something else");
+        });
+  }
+
+  public void testMarkdownInlineTagsAndSameLineSentences() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// First sentence. Second sentence with {@link Test#bar}, {@code x}, and {@literal <T>}.
+                  /// Adjacent links: [Test] [#bar] {@link Test} {@link #bar}.
+                  class Test {
+                    void bar() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /*!
+               @brief First sentence.
+               Second sentence with <code>Test.bar</code>, <code>x</code>, and &lt;T&gt;.
+               Adjacent links: <code>Test</code> <code>bar</code> <code>Test</code> <code>bar</code>.
+               */
+              """);
+        });
+  }
+
+  public void testMarkdownParagraphsAndFencedCodeBlock() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Summary sentence.
+                  ///
+                  /// Second paragraph.
+                  ///
+                  /// ```java
+                  /// class Foo {
+                  ///   int bar;
+                  /// }
+                  /// ```
+                  class Test {
+                    /// ~~~
+                    /// int x = 1;
+                    /// ~~~
+                    void leadingFence() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertInTranslation(
+              translation,
+              """
+              /*!
+               @brief Summary sentence.
+               Second paragraph.
+              \s
+               @code
+
+               class Foo {
+                 int bar;
+               }
+              @endcode
+               */
+              """);
+          assertInTranslation(
+              translation,
+              """
+              /*!
+               @code
+
+               int x = 1;
+              @endcode
+               */
+              """);
+        });
+  }
+
+  public void testMarkdownEscapingAndBacktickHtmlTags() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  /// Matches `foo/*/bar`, `/* block */`, and `/** doc */`, plus *@/.
+                  ///
+                  /// Use `<pre>`, `<style>`, and `` `nested` `` literally.
+                  /// @@NotATag
+                  /// //
+                  /// //
+                  class Test {}
+                  """,
+                  "Test",
+                  "Test.h");
+          assertInTranslation(
+              translation,
+              """
+              /*!
+               @brief Matches <code>foo/\\*\\/bar</code>, <code>/\\* block *\\/</code>, and <code>/\\** doc *\\/</code>, plus *\\/.
+               Use <code>&lt;pre&gt;</code>, <code>&lt;style&gt;</code>, and <code>`nested`</code> literally.
+               @@NotATag
+               //
+               //
+               */
+              """);
+          assertNotInTranslation(translation, "@code");
+        });
+  }
+
+  public void testMarkdownEmptyAndPlainLineComment() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          String translation =
+              translateSourceFile(
+                  """
+                  ///
+                  class Test {
+                    // Plain comment, not Javadoc.
+                    void foo() {}
+                  }
+                  """,
+                  "Test",
+                  "Test.h");
+          assertNotInTranslation(translation, "Plain comment");
+        });
+  }
+
+  public void testMarkdownPackageInfoDoc() throws IOException {
+    testOnJava23OrAbove(
+        () -> {
+          addSourcesToSourcepaths();
+          String translation =
+              translateSourceFile(
+                  """
+                  /// A Markdown package doc comment.
+                  package foo.bar;
+                  """,
+                  "package-info",
+                  "foo/bar/package-info.h");
+          assertTranslatedLines(
+              translation,
+              """
+              /*!
+               @brief A Markdown package doc comment.
+               */
+              """);
+        });
+  }
 }

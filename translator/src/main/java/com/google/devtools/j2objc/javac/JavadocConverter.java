@@ -30,6 +30,7 @@ import com.sun.source.doctree.DocTree;
 import com.sun.source.doctree.EndElementTree;
 import com.sun.source.doctree.EntityTree;
 import com.sun.source.doctree.ErroneousTree;
+import com.sun.source.doctree.EscapeTree;
 import com.sun.source.doctree.IdentifierTree;
 import com.sun.source.doctree.LinkTree;
 import com.sun.source.doctree.LiteralTree;
@@ -48,8 +49,11 @@ import com.sun.source.util.DocTreeScanner;
 import com.sun.source.util.DocTrees;
 import com.sun.source.util.TreePath;
 import com.sun.tools.javac.tree.DCTree;
+import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.VariableElement;
@@ -96,8 +100,14 @@ class JavadocConverter extends DocTreeScanner<Void, TagElement> {
 
     // First tag is the description.
     TagElement newTag = new TagElement().setTagKind(TagElement.TagKind.DESCRIPTION);
-    converter.scan(docComment.getFirstSentence(), newTag);
-    converter.scan(docComment.getBody(), newTag);
+    boolean isMarkdown =
+        ((DCTree.DCDocComment) docComment).comment.getStyle().name().equals("JAVADOC_LINE");
+    if (isMarkdown) {
+      converter.scan(docComment.getFullBody(), newTag);
+    } else {
+      converter.scan(docComment.getFirstSentence(), newTag);
+      converter.scan(docComment.getBody(), newTag);
+    }
     if (!newTag.getFragments().isEmpty()) {
       List<TreeNode> fragments = newTag.getFragments();
       int start = fragments.get(0).getStartPosition();
@@ -114,6 +124,138 @@ class JavadocConverter extends DocTreeScanner<Void, TagElement> {
       }
     }
     return result;
+  }
+
+  @Override
+  public Void scan(DocTree node, TagElement tag) {
+    if (node != null && node.getKind().name().equals("MARKDOWN")) {
+      visitRawTextNode(node, tag);
+      return null;
+    }
+    return super.scan(node, tag);
+  }
+
+  // A Markdown code fence line: up to 3 spaces, then 3+ backticks or tildes, then an optional info
+  // string (e.g. "```java").
+  private static final Pattern CODE_FENCE = Pattern.compile(" {0,3}(`{3,}|~{3,})(.*)");
+
+  /**
+   * Converts a Markdown text node of a {@code ///} comment into the equivalent traditional Javadoc
+   * fragments, one or more per line, so that it is rendered like any other doc comment:
+   *
+   * <ul>
+   *   <li>fenced code blocks become {@code <pre>...</pre>} (rendered as {@code @code} blocks),
+   *   <li>inline code spans become {@code {@code ...}} tags, and
+   *   <li>blank lines between paragraphs are kept as empty fragments.
+   * </ul>
+   */
+  private void visitRawTextNode(DocTree node, TagElement tag) {
+    String[] lines = getRawTextContent(node).split("\n", -1);
+    DCTree.DCDocComment dcComment = (DCTree.DCDocComment) docComment;
+    int nodePos = ((DCTree) node).pos;
+    int lineOffset = 0;
+    // The opening fence (e.g. "```") while inside a fenced code block, otherwise null.
+    String openFence = null;
+    // Position of the last line in the current code block, where the closing </pre> is placed so
+    // that no extra blank line is emitted.
+    int lastCodeLinePos = -1;
+    for (int i = 0; i < lines.length; i++) {
+      String line = lines[i];
+      int pos = dcComment.getSourcePosition(nodePos + lineOffset);
+      lineOffset += line.length() + 1;
+      Matcher fence = CODE_FENCE.matcher(line);
+      if (openFence != null) {
+        // A closing fence uses the same character, is at least as long and has no info string.
+        if (fence.matches()
+            && fence.group(1).startsWith(openFence)
+            && fence.group(2).isBlank()) {
+          addText("</pre>", lastCodeLinePos, tag);
+          openFence = null;
+        } else {
+          addText(line, pos, tag);
+          lastCodeLinePos = pos;
+        }
+      } else if (fence.matches()
+          && !(fence.group(1).startsWith("`") && fence.group(2).contains("`"))) {
+        // A backtick fence's info string can't contain backticks ("``` a ```" is a code span).
+        addText("<pre>", pos, tag);
+        openFence = fence.group(1);
+        lastCodeLinePos = pos;
+      } else if (!line.isBlank()) {
+        addInlineText(line, pos, tag);
+      } else if (i == 0 || i == lines.length - 1) {
+        // The first and last lines may be partial lines next to an inline tag, where whitespace is
+        // significant (e.g. "{@link A} {@link B}").
+        addText(line, pos, tag);
+      } else if (tag.getTagKind() == TagKind.DESCRIPTION) {
+        // A blank line separating paragraphs, kept as an empty fragment on its own line.
+        tag.addFragment(setPos(new TextElement().setText(""), pos, pos));
+      }
+    }
+    if (openFence != null) {
+      // An unclosed fence extends to the end of the comment.
+      addText("</pre>", lastCodeLinePos, tag);
+    }
+  }
+
+  // A Markdown inline code span: a run of backticks (not escaped and not part of a longer run), the
+  // code, and a closing run of the same length (e.g. "`code`" or "`` a`b ``").
+  private static final Pattern CODE_SPAN =
+      Pattern.compile("(?<![`\\\\])(`+)(?!`)(.+?)(?<!`)\\1(?!`)");
+
+  /** Adds a line of Markdown text, converting inline code spans to {@code {@code ...}} tags. */
+  private void addInlineText(String line, int pos, TagElement tag) {
+    Matcher codeSpan = CODE_SPAN.matcher(line);
+    int textStart = 0;
+    while (codeSpan.find()) {
+      addText(line.substring(textStart, codeSpan.start()), pos, tag);
+      String code = codeSpan.group(2);
+      // As in CommonMark, strip one space on each side if both are present (e.g. "`` `a` ``").
+      if (code.startsWith(" ") && code.endsWith(" ") && !code.isBlank()) {
+        code = code.substring(1, code.length() - 1);
+      }
+      // Escape angle brackets so that code like "<pre>" is rendered literally.
+      TagElement codeTag = new TagElement().setTagKind(TagKind.CODE);
+      addText(code.replace("<", "&lt;").replace(">", "&gt;"), pos, codeTag);
+      tag.addFragment(setPos(codeTag, pos, pos + codeSpan.group().length()));
+      textStart = codeSpan.end();
+    }
+    addText(line.substring(textStart), pos, tag);
+  }
+
+  /** Adds a text fragment at the line containing {@code pos}, unless the text is empty. */
+  private void addText(String text, int pos, TagElement tag) {
+    if (!text.isEmpty()) {
+      TreeNode textNode = new TextElement().setText(escapeCommentEnd(text));
+      tag.addFragment(setPos(textNode, pos, pos + text.length()));
+    }
+  }
+
+  /**
+   * Escapes comment terminators ("*" followed by "/"), which can appear in {@code ///} comments
+   * and would otherwise end the generated Objective-C comment.
+   */
+  private static String escapeCommentEnd(String text) {
+    return text.replace("*/", "*\\/");
+  }
+
+  // TODO(b/459581977): Override visitRawText(RawTextTree, TagElement) once we switch to Java 23+.
+  private static final Method RAW_TEXT_GET_CONTENT = findRawTextGetContentMethod();
+
+  private static Method findRawTextGetContentMethod() {
+    try {
+      return Class.forName("com.sun.source.doctree.RawTextTree").getMethod("getContent");
+    } catch (ReflectiveOperationException e) {
+      return null;
+    }
+  }
+
+  private static String getRawTextContent(DocTree node) {
+    try {
+      return (String) RAW_TEXT_GET_CONTENT.invoke(node);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError("Failed to read RawTextTree content", e);
+    }
   }
 
   @Override
@@ -163,6 +305,14 @@ class JavadocConverter extends DocTreeScanner<Void, TagElement> {
       TreeNode newNode = setPos(node, new TextElement().setText(node.getBody()));
       tag.addFragment(newNode);
     }
+    return null;
+  }
+
+  @Override
+  public Void visitEscape(EscapeTree node, TagElement tag) {
+    // "*@/" encodes a comment terminator, so keep "/" escaped in the generated comment.
+    String text = node.getBody().equals("/") ? "\\/" : node.getBody();
+    tag.addFragment(setPos(node, new TextElement().setText(text)));
     return null;
   }
 
@@ -284,7 +434,8 @@ class JavadocConverter extends DocTreeScanner<Void, TagElement> {
       if (line.length() > 0) {
         linePos = source.indexOf(line, linePos);
         int endPos = linePos + line.length();
-        TreeNode newNode = setPos(new TextElement().setText(line), linePos, endPos);
+        TreeNode newNode =
+            setPos(new TextElement().setText(escapeCommentEnd(line)), linePos, endPos);
         tag.addFragment(newNode);
       }
     }
