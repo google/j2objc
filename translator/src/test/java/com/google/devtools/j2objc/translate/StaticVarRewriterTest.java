@@ -135,4 +135,25 @@ public class StaticVarRewriterTest extends GenerationTest {
         "- (int32_t)test {",
         "return (JreStrictFieldStrongLoad(JreLoadStaticRef(Foo_BarHolder, BAR)), Bar_N);");
   }
+
+  public void testProtobufLargeEnumShardConstant() throws IOException {
+    addSourceFile(
+        "package com.google.protobuf; public class Internal { public interface EnumLite {} }",
+        "com/google/protobuf/Internal.java");
+    addSourceFile(
+        "package test; interface Foo0 { Foo BAR = new Foo(); }"
+            + "public final class Foo implements Foo0, com.google.protobuf.Internal.EnumLite {"
+            + "  public static final Foo UNRECOGNIZED = new Foo();"
+            + "}",
+        "test/Foo.java");
+    String translation =
+        translateSourceFile(
+            "package test; class Use { Foo a() { return Foo.BAR; } Foo b() { return"
+                + " Foo.UNRECOGNIZED; } }",
+            "Use",
+            "test/Use.m");
+    assertTranslatedLines(translation, "- (TestFoo *)a {", "return JreLoadEnum(TestFoo, BAR);");
+    assertTranslatedLines(
+        translation, "- (TestFoo *)b {", "return JreLoadEnum(TestFoo, UNRECOGNIZED);");
+  }
 }
