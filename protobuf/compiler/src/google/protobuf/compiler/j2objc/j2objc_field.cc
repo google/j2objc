@@ -46,8 +46,6 @@ namespace protobuf {
 namespace compiler {
 namespace j2objc {
 
-namespace {
-
 std::string GetParameterType(const FieldDescriptor* descriptor) {
   switch (GetJavaType(descriptor)) {
     case JAVATYPE_INT:
@@ -94,6 +92,8 @@ std::string GetStorageType(const FieldDescriptor* descriptor) {
   }
 }
 
+namespace {
+
 std::string GetGenericType(const FieldDescriptor* descriptor) {
   switch (GetJavaType(descriptor)) {
     case JAVATYPE_INT:
@@ -113,6 +113,8 @@ std::string GetGenericType(const FieldDescriptor* descriptor) {
   }
 }
 
+}  // namespace
+
 std::string GetNonNullType(const FieldDescriptor* descriptor) {
   switch (GetJavaType(descriptor)) {
     case JAVATYPE_INT:
@@ -128,6 +130,8 @@ std::string GetNonNullType(const FieldDescriptor* descriptor) {
       return GetStorageType(descriptor) + " _Nonnull";
   }
 }
+
+namespace {
 
 absl::string_view GetFieldName(const FieldDescriptor* descriptor) {
   if (internal::cpp::IsGroupLike(*descriptor)) {
