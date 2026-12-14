@@ -384,7 +384,10 @@ public class OperatorRewriter extends UnitTreeVisitor {
       return;
     }
     VariableElement var = TreeUtil.getVariableElement(node);
-    if (var != null && ElementUtil.isField(var) && !TranslationUtil.isAssigned(node)) {
+    if (var != null
+        && ElementUtil.isField(var)
+        && !TranslationUtil.isAssigned(node)
+        && !StaticVarRewriter.isProtobufLargeEnumConstant(var, typeUtil)) {
       TypeMirror type = node.getTypeMirror();
       if (!type.getKind().isPrimitive() && !ElementUtil.isWeakReference(var)) {
 
@@ -536,7 +539,7 @@ public class OperatorRewriter extends UnitTreeVisitor {
       if (isNonNullObjectType(lhs) && isNonNullObjectType(rhs)) {
         return "JreObjectEqualsEquals";
       }
-     }
+    }
     switch (op) {
       case PLUS:
         switch (nodeType.getKind()) {

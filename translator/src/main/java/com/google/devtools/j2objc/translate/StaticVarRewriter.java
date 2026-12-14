@@ -30,9 +30,15 @@ import com.google.devtools.j2objc.ast.UnitTreeVisitor;
 import com.google.devtools.j2objc.types.PointerType;
 import com.google.devtools.j2objc.util.ElementUtil;
 import com.google.devtools.j2objc.util.TranslationUtil;
+import com.google.devtools.j2objc.util.TypeUtil;
+import java.util.Set;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Converts static variable access to static method calls where necessary.
@@ -60,9 +66,16 @@ public class StaticVarRewriter extends UnitTreeVisitor {
     }
 
     TypeElement declaringClass = ElementUtil.getDeclaringClass(var);
+    boolean isEnumConstant = ElementUtil.isEnumConstant(var);
+    TypeElement largeEnumClass = resolveProtobufLargeEnumClass(declaringClass, var, typeUtil);
+    if (largeEnumClass != null) {
+      declaringClass = largeEnumClass;
+      isEnumConstant = true;
+    } else if (isProtobufUnrecognizedConstant(declaringClass, var)) {
+      isEnumConstant = true;
+    }
     boolean assignable = TranslationUtil.isAssigned(node);
-    StringBuilder code = new StringBuilder(
-        ElementUtil.isEnumConstant(var) ? "JreLoadEnum" : "JreLoadStatic");
+    StringBuilder code = new StringBuilder(isEnumConstant ? "JreLoadEnum" : "JreLoadStatic");
     TypeMirror exprType = var.asType();
     if (assignable) {
       code.append("Ref");
@@ -80,6 +93,64 @@ public class StaticVarRewriter extends UnitTreeVisitor {
       newNode = new PrefixExpression(var.asType(), PrefixExpression.Operator.DEREFERENCE, newNode);
     }
     node.replaceWith(newNode);
+  }
+
+  /**
+   * Returns true if {@code var} is a protobuf {@code large_enum = true} shard constant or {@code
+   * UNRECOGNIZED} on an {@code Internal.EnumLite} class.
+   */
+  static boolean isProtobufLargeEnumConstant(VariableElement var, TypeUtil typeUtil) {
+    TypeElement declaringClass = ElementUtil.getDeclaringClass(var);
+    return declaringClass != null
+        && (resolveProtobufLargeEnumClass(declaringClass, var, typeUtil) != null
+            || isProtobufUnrecognizedConstant(declaringClass, var));
+  }
+
+  private static boolean isProtobufUnrecognizedConstant(
+      TypeElement declaringClass, VariableElement var) {
+    return var.getSimpleName().contentEquals("UNRECOGNIZED")
+        && declaringClass.getKind() == ElementKind.CLASS
+        && implementsEnumLite(declaringClass);
+  }
+
+  /**
+   * Resolves a protobuf {@code large_enum = true} shard interface constant back to the enclosing
+   * {@code Internal.EnumLite} class so J2ObjC emits {@code JreLoadEnum(EnumClass, CONSTANT)}
+   * matching {@code j2objc_proto_library}.
+   */
+  private static @Nullable TypeElement resolveProtobufLargeEnumClass(
+      TypeElement declaringClass, VariableElement var, TypeUtil typeUtil) {
+    if (declaringClass.getKind() != ElementKind.INTERFACE) {
+      return null;
+    }
+    Set<Modifier> modifiers = declaringClass.getModifiers();
+    if (modifiers.contains(Modifier.PUBLIC)
+        || modifiers.contains(Modifier.PRIVATE)
+        || modifiers.contains(Modifier.PROTECTED)) {
+      return null;
+    }
+    if (!(var.asType() instanceof DeclaredType declaredType)
+        || !(declaredType.asElement() instanceof TypeElement fieldType)) {
+      return null;
+    }
+    if (fieldType.getKind() != ElementKind.CLASS
+        || !typeUtil.isSubtype(fieldType.asType(), declaringClass.asType())) {
+      return null;
+    }
+    return implementsEnumLite(fieldType) ? fieldType : null;
+  }
+
+  private static boolean implementsEnumLite(TypeElement typeElement) {
+    for (TypeMirror iface : typeElement.getInterfaces()) {
+      if (iface instanceof DeclaredType ifaceDeclared
+          && ifaceDeclared.asElement() instanceof TypeElement ifaceElement) {
+        if (ifaceElement.getQualifiedName().contentEquals("com.google.protobuf.Internal.EnumLite")
+            || implementsEnumLite(ifaceElement)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   @Override
