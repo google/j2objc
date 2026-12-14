@@ -69,7 +69,7 @@ public class GenerationUnit {
 
   @VisibleForTesting
   public GenerationUnit(String sourceName, Options options) {
-    this.sourceName = relativePath(sourceName);
+    this.sourceName = relativePath(sourceName, options);
     this.options = options;
   }
 
@@ -260,15 +260,28 @@ public class GenerationUnit {
 
   /**
    * If path is for a jar file entry ("jar:file:jar-file-path!entry-path"), return just the entry's
-   * relative path. Otherwise, return the specified path as is.
+   * relative path. Strips any configured source path prefix from the resulting path.
    */
-  private static final String relativePath(String path) {
+  private static String relativePath(String path, Options options) {
     int jarPathOffset = path.indexOf("!");
-    if (jarPathOffset != -1) {
-      return path.substring(jarPathOffset + 1);
-    } else {
-      return path;
+    String result = jarPathOffset != -1 ? path.substring(jarPathOffset + 1) : path;
+    String bestMatch = "";
+    for (String prefix : options.stripSourcePathPrefixes()) {
+      if (result.startsWith(prefix)
+          && result.length() > prefix.length()
+          && prefix.length() > bestMatch.length()) {
+        bestMatch = prefix;
+      }
     }
+    if (bestMatch.isEmpty()) {
+      return result;
+    }
+    String stripped = result.substring(bestMatch.length());
+    // Fall back to the unstripped path if stripping exposes leading slashes or ".." traversal.
+    if (stripped.startsWith("/") || stripped.contains("..")) {
+      return result;
+    }
+    return stripped;
   }
 
   @Override

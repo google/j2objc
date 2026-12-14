@@ -19,6 +19,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Ascii;
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableSet;
@@ -46,6 +47,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
@@ -110,6 +112,7 @@ public class Options {
   private boolean asObjCGenericDecl = false;
   private boolean ignoreJarWarnings = false;
   private boolean linkSourcePathHeaders = false;
+  private final Set<String> stripSourcePathPrefixes = new LinkedHashSet<>();
   private boolean javacWarnings = true;
   private boolean stripReflectionErrors = false;
   private boolean linkProtocols = false;
@@ -469,6 +472,8 @@ public class Options {
         ignoreJarWarnings = true;
       } else if (arg.equals("-Xlink-source-path-headers")) {
         linkSourcePathHeaders = true;
+      } else if (arg.equals("-Xstrip-source-path-prefix")) {
+        addStripSourcePathPrefix(getArgValue(args, arg));
       } else if (arg.equals("-encoding")) {
         try {
           fileUtil.setFileEncoding(getArgValue(args, arg));
@@ -1325,6 +1330,21 @@ public class Options {
   @VisibleForTesting
   public void setLinkSourcePathHeaders(boolean b) {
     linkSourcePathHeaders = b;
+  }
+
+  public Set<String> stripSourcePathPrefixes() {
+    return Collections.unmodifiableSet(stripSourcePathPrefixes);
+  }
+
+  /**
+   * Adds a leading directory prefix to strip from source paths on complete path-segment
+   * boundaries. Empty or root-only prefixes are ignored.
+   */
+  public void addStripSourcePathPrefix(String prefix) {
+    String normalized = CharMatcher.is('/').trimTrailingFrom(prefix);
+    if (!normalized.isEmpty()) {
+      stripSourcePathPrefixes.add(normalized + "/");
+    }
   }
 
   public boolean javacWarnings() {

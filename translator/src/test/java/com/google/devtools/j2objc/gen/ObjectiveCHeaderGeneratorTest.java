@@ -2407,4 +2407,92 @@ public class ObjectiveCHeaderGeneratorTest extends GenerationTest {
         "- (instancetype)initWithComFooBarOuter:(ComFooBarOuter *)outer$"
             + " NS_SWIFT_NAME(init(_:));");
   }
+
+  public void testLinkSourcePathHeaders_stripsPrefix() throws IOException {
+    options.setLinkSourcePathHeaders(true);
+    options.addStripSourcePathPrefix(new File(tempDir, "out/bin").getPath());
+    String srcPath =
+        addSourceFile(
+            """
+            package com.foo;
+            public class Bar {}
+            """,
+            "out/bin/java/com/foo/Bar.java");
+
+    runPipeline(srcPath);
+
+    assertThat(getTranslatedFile("java/com/foo/Bar.h")).isEqualTo("#include \"com/foo/Bar.h\"\n");
+    assertFalse(new File(tempDir, srcPath.replace(".java", ".h")).exists());
+    String packageHeader = getTranslatedFile("com/foo/Bar.h");
+    assertInTranslation(packageHeader, "source: java/com/foo/Bar.java");
+    assertNotInTranslation(packageHeader, "out/bin/");
+  }
+
+  public void testLinkSourcePathHeaders_skipsSelfIncludeWhenPathMatchesPackage()
+      throws IOException {
+    options.setLinkSourcePathHeaders(true);
+    options.addStripSourcePathPrefix(new File(tempDir, "out/bin").getPath());
+    String srcPath =
+        addSourceFile(
+            """
+            package com.foo;
+            public class Bar {}
+            """,
+            "out/bin/com/foo/Bar.java");
+
+    runPipeline(srcPath);
+
+    String packageHeader = getTranslatedFile("com/foo/Bar.h");
+    assertInTranslation(packageHeader, "@interface ComFooBar");
+    assertNotInTranslation(packageHeader, "#include \"com/foo/Bar.h\"");
+  }
+
+  public void testLinkSourcePathHeaders_preservesLineDirectivesOnDiskPath() throws IOException {
+    options.setLinkSourcePathHeaders(true);
+    options.setEmitLineDirectives(true);
+    options.addStripSourcePathPrefix(new File(tempDir, "out/bin").getPath());
+    String srcPath =
+        addSourceFile(
+            """
+            package com.foo;
+            public class Bar {
+              int value() {
+                return 1;
+              }
+            }
+            """,
+            "out/bin/java/com/foo/Bar.java");
+
+    runPipeline(srcPath);
+
+    String impl = getTranslatedFile("com/foo/Bar.m");
+    assertInTranslation(impl, "source: java/com/foo/Bar.java");
+    assertInTranslation(impl, "#line 1 \"" + srcPath + "\"");
+  }
+
+  public void testStripSourcePathPrefix_selectsLongestMatch() {
+    options.addStripSourcePathPrefix("out");
+    options.addStripSourcePathPrefix("out/bin");
+
+    GenerationUnit unit = new GenerationUnit("out/bin/java/com/foo/Bar.java", options);
+
+    assertThat(unit.getSourceName()).isEqualTo("java/com/foo/Bar.java");
+  }
+
+  public void testStripSourcePathPrefix_respectsPathSegmentBoundary() {
+    options.addStripSourcePathPrefix("out/bin");
+
+    GenerationUnit unit = new GenerationUnit("out/bin_extra/java/com/foo/Bar.java", options);
+
+    assertThat(unit.getSourceName()).isEqualTo("out/bin_extra/java/com/foo/Bar.java");
+  }
+
+  public void testStripSourcePathPrefix_skipsUnsafeStrippedPaths() {
+    options.addStripSourcePathPrefix("out/bin");
+
+    assertThat(new GenerationUnit("out/bin/../outside/Bar.java", options).getSourceName())
+        .isEqualTo("out/bin/../outside/Bar.java");
+    assertThat(new GenerationUnit("out/bin//java/com/foo/Bar.java", options).getSourceName())
+        .isEqualTo("out/bin//java/com/foo/Bar.java");
+  }
 }

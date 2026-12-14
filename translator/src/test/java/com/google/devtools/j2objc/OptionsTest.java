@@ -14,6 +14,7 @@
 
 package com.google.devtools.j2objc;
 
+import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.io.Files;
@@ -90,5 +91,34 @@ public class OptionsTest extends GenerationTest {
 
     String result = Files.asCharSource(options.getProGuardUsageFile(), UTF_8).read();
     assertEquals("first line\nsecond line\nthird line\n", result);
+  }
+
+  public void testStripSourcePathPrefix_multiplePrefixes() throws IOException {
+    options = new Options();
+    options.load(
+        new String[] {
+          "-Xstrip-source-path-prefix", "out/bin",
+          "-Xstrip-source-path-prefix", "out/genfiles",
+        });
+    assertThat(options.stripSourcePathPrefixes())
+        .containsExactly("out/bin/", "out/genfiles/")
+        .inOrder();
+  }
+
+  public void testStripSourcePathPrefix_normalizesTrailingSlashes() throws IOException {
+    options = new Options();
+    options.load(new String[] {"-Xstrip-source-path-prefix", "out/bin///"});
+    assertThat(options.stripSourcePathPrefixes()).containsExactly("out/bin/");
+  }
+
+  public void testStripSourcePathPrefix_ignoresEmptyAndRootOnly() throws IOException {
+    options = new Options();
+    options.load(
+        new String[] {
+          "-Xstrip-source-path-prefix", "",
+          "-Xstrip-source-path-prefix", "/",
+          "-Xstrip-source-path-prefix", "///",
+        });
+    assertThat(options.stripSourcePathPrefixes()).isEmpty();
   }
 }
