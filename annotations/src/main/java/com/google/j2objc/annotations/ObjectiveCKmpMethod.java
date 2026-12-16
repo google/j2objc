@@ -77,9 +77,12 @@ public @interface ObjectiveCKmpMethod {
   String selector();
 
   /**
-   * The class to map types on the method to Kotlin/Native interop types. This field is required.
+   * The class to map types on the method to Kotlin/Native interop types.
+   *
+   * <p>An explicit adapter class is required by the J2ObjC and J2KT translators. {@code Void.class}
+   * is a sentinel default for Kotlin KAPT stub compatibility and is rejected at translation time.
    */
-  Class<?> adapter();
+  Class<?> adapter() default Void.class;
 
   /**
    * The Swift name to use for the adapter method. Has the same naming requirements as the SwiftName

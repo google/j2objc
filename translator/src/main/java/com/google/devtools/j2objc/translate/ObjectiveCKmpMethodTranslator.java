@@ -30,6 +30,7 @@ import com.google.devtools.j2objc.translate.KmpTypeConverter.MappingStrategy;
 import com.google.devtools.j2objc.types.ExecutablePair;
 import com.google.devtools.j2objc.util.ElementUtil;
 import com.google.devtools.j2objc.util.ErrorUtil;
+import com.google.devtools.j2objc.util.TypeUtil;
 import com.google.j2objc.annotations.ObjectiveCKmpMethod;
 import java.util.HashSet;
 import java.util.Map;
@@ -37,6 +38,7 @@ import java.util.Set;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.TypeMirror;
 
 /**
  * Implements the @ObjectiveCKmpMethod translator.
@@ -141,6 +143,23 @@ public final class ObjectiveCKmpMethodTranslator extends UnitTreeVisitor {
     new PrivateDeclarationResolver(unit).run();
   }
 
+  private static boolean hasValidAdapter(AnnotationMirror annotation) {
+    TypeMirror adapter = (TypeMirror) ElementUtil.getAnnotationValue(annotation, "adapter");
+    TypeElement adapterElement = adapter != null ? TypeUtil.asTypeElement(adapter) : null;
+    return adapterElement != null
+        && !adapterElement.getQualifiedName().contentEquals("java.lang.Void");
+  }
+
+  private static void reportMissingAdapter(
+      AbstractTypeDeclaration typeNode, ExecutableElement method) {
+    TreeNode target = KmpAdapterEmitter.findMethodDeclaration(typeNode, method);
+    ErrorUtil.error(
+        target != null ? target : typeNode,
+        "@ObjectiveCKmpMethod requires an explicit 'adapter' class (cannot be omitted or"
+            + " Void.class): "
+            + ElementUtil.getName(method));
+  }
+
   private static void reportOverrideConflict(
       AbstractTypeDeclaration typeNode, ExecutableElement method) {
     TreeNode target = KmpAdapterEmitter.findMethodDeclaration(typeNode, method);
@@ -159,11 +178,15 @@ public final class ObjectiveCKmpMethodTranslator extends UnitTreeVisitor {
     for (Map.Entry<String, AnnotationMirror> entry : resolved.annotatedSignatures().entrySet()) {
       String signature = entry.getKey();
       ExecutablePair method = resolved.allMethods().get(signature);
+      AnnotationMirror annotation = entry.getValue();
+      if (!hasValidAdapter(annotation)) {
+        reportMissingAdapter(typeNode, method.element());
+        continue;
+      }
       if (resolved.conflictedSignatures().contains(signature)) {
         reportOverrideConflict(typeNode, method.element());
         continue;
       }
-      AnnotationMirror annotation = entry.getValue();
 
       boolean shouldGenerate;
       MappingStrategy strategy = MappingStrategy.NATIVE_TO_JAVA;

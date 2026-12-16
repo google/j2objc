@@ -250,9 +250,19 @@ final class KmpMethodHierarchy {
     return !Objects.equals(
             ElementUtil.getAnnotationValue(annA, "selector"),
             ElementUtil.getAnnotationValue(annB, "selector"))
-        || !typeUtil.isSameType(
+        || !isSameAdapter(
             (TypeMirror) ElementUtil.getAnnotationValue(annA, "adapter"),
             (TypeMirror) ElementUtil.getAnnotationValue(annB, "adapter"));
+  }
+
+  private boolean isSameAdapter(@Nullable TypeMirror a, @Nullable TypeMirror b) {
+    if (a == null && b == null) {
+      return true;
+    }
+    if (a == null || b == null) {
+      return false;
+    }
+    return typeUtil.isSameType(a, b);
   }
 
   private static boolean isInheritedBy(ExecutableElement method, TypeElement subType) {

@@ -3527,6 +3527,19 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
             + methodName);
   }
 
+  private void assertMissingAdapterError(
+      String typeName, int line, String methodName, String source) throws IOException {
+    @SuppressWarnings("unused")
+    String unused = translateSourceFile(source, typeName, typeName.replace('.', '/') + ".h");
+    assertError(
+        typeNameToSource(typeName)
+            + ":"
+            + line
+            + ": @ObjectiveCKmpMethod requires an explicit 'adapter' class (cannot be omitted or"
+            + " Void.class): "
+            + methodName);
+  }
+
   private void addPkgBaseSources() throws IOException {
     addSourceFile(
         """
@@ -3901,6 +3914,73 @@ public class ObjectiveCKmpMethodTranslatorTest extends GenerationTest {
           public List<String> getItems() {
             return null;
           }
+        }
+        """);
+  }
+
+  public void testOmittedAdapter_reportsError() throws IOException {
+    assertMissingAdapterError(
+        "MissingAdapterTest",
+        4,
+        "doWork",
+        """
+        import com.google.j2objc.annotations.ObjectiveCKmpMethod;
+
+        public class MissingAdapterTest {
+          @ObjectiveCKmpMethod(selector = "doWork")
+          public void doWork() {}
+        }
+        """);
+  }
+
+  public void testVoidClassAdapter_reportsError() throws IOException {
+    assertMissingAdapterError(
+        "VoidClassAdapterTest",
+        4,
+        "doWork",
+        """
+        import com.google.j2objc.annotations.ObjectiveCKmpMethod;
+
+        public class VoidClassAdapterTest {
+          @ObjectiveCKmpMethod(selector = "doWork", adapter = Void.class)
+          public void doWork() {}
+        }
+        """);
+  }
+
+  public void testOmittedAdapter_onInterfaceMethod_reportsError() throws IOException {
+    assertMissingAdapterError(
+        "MissingAdapterProto",
+        5,
+        "getItems",
+        """
+        import com.google.j2objc.annotations.ObjectiveCKmpMethod;
+        import java.util.List;
+
+        public interface MissingAdapterProto {
+          @ObjectiveCKmpMethod(selector = "getItems")
+          List<String> getItems();
+        }
+        """);
+  }
+
+  public void testOmittedAdapter_onOverride_reportsError() throws IOException {
+    assertMissingAdapterError(
+        "OmittedAdapterOverrideSub",
+        9,
+        "doWork",
+        """
+        import com.google.j2objc.annotations.ObjectiveCKmpMethod;
+
+        class ValidAdapterBase {
+          @ObjectiveCKmpMethod(selector = "doWork", adapter = Adapter.class)
+          public void doWork() {}
+        }
+
+        public class OmittedAdapterOverrideSub extends ValidAdapterBase {
+          @Override
+          @ObjectiveCKmpMethod(selector = "doWork")
+          public void doWork() {}
         }
         """);
   }

@@ -814,4 +814,29 @@ public class KmpMethodHierarchyTest extends GenerationTest {
     assertThat(ElementUtil.getAnnotationValue(owner.annotation(), "selector"))
         .isEqualTo("getItems");
   }
+
+  public void testGetTypeMethods_omittedAdapterConflictsWithExplicitAdapter() {
+    CompilationUnit unit =
+        compileType(
+            "OmittedAdapterSub",
+            """
+            import com.google.j2objc.annotations.ObjectiveCKmpMethod;
+
+            class ExplicitAdapterBase {
+              @ObjectiveCKmpMethod(selector = "work", adapter = DummyAdapter.class)
+              public void work() {}
+            }
+
+            public class OmittedAdapterSub extends ExplicitAdapterBase {
+              @Override
+              @ObjectiveCKmpMethod(selector = "work")
+              public void work() {}
+            }
+            """);
+    KmpMethodHierarchy hierarchy = createHierarchy(unit);
+
+    assertThat(
+            hierarchy.getTypeMethods(findType(unit, "OmittedAdapterSub")).conflictedSignatures())
+        .containsExactly("work()");
+  }
 }
