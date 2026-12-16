@@ -37,8 +37,10 @@
 #include <algorithm>
 #include <memory>
 
+#include "google/protobuf/compiler/j2objc/common.h"
 #include "google/protobuf/compiler/j2objc/j2objc_enum.h"
 #include "google/protobuf/compiler/j2objc/j2objc_extension.h"
+#include "google/protobuf/compiler/j2objc/j2objc_field.h"
 #include "google/protobuf/compiler/j2objc/j2objc_helpers.h"
 #include "google/protobuf/compiler/j2objc/j2objc_oneof.h"
 
@@ -176,6 +178,15 @@ void MessageLiteGenerator::GenerateHeader(io::Printer* printer) {
       "+ (nonnull $classname$_Builder *)newBuilderWith$classname$:"
       "($classname$ *)message OBJC_METHOD_FAMILY_NONE;\n",
       "classname", ClassName(descriptor_), "superclassname", superclassName);
+  if (java::IsWrappersProtoFile(descriptor_->file())) {
+    const FieldDescriptor* value_field = descriptor_->field(0);
+    printer->Print(
+        "+ (nonnull $classname$ *)ofWith$parameter_type$:"
+        "($nonnull_type$)value;\n",
+        "classname", ClassName(descriptor_), "parameter_type",
+        GetParameterType(value_field), "nonnull_type",
+        GetNonNullType(value_field));
+  }
   if (descriptor_->field_count() > 0) {
     printer->Print("\n");
   }
@@ -221,7 +232,18 @@ void MessageLiteGenerator::GenerateHeader(io::Printer* printer) {
       "JavaIoInputStream_(JavaIoInputStream *input) {\n"
       "  return $classname$_parseDelimitedFromWithJavaIoInputStream_"
       "withComGoogleProtobufExtensionRegistryLite_(input, nil);\n"
-      "}\n"
+      "}\n",
+      "classname", ClassName(descriptor_));
+  if (java::IsWrappersProtoFile(descriptor_->file())) {
+    const FieldDescriptor* value_field = descriptor_->field(0);
+    printer->Print(
+        "FOUNDATION_EXPORT $classname$ * _Nonnull "
+        "$classname$_ofWith$parameter_type$_($storage_type$ value);\n",
+        "classname", ClassName(descriptor_), "parameter_type",
+        GetParameterType(value_field), "storage_type",
+        GetStorageType(value_field));
+  }
+  printer->Print(
       "\n"
       "J2OBJC_STATIC_INIT($classname$)\n"
       "\n"
@@ -309,6 +331,18 @@ void MessageLiteGenerator::GenerateSource(io::Printer* printer) {
       "  return $classname$_descriptor_;\n"
       "}\n",
       "classname", ClassName(descriptor_));
+  if (java::IsWrappersProtoFile(descriptor_->file())) {
+    const FieldDescriptor* value_field = descriptor_->field(0);
+    printer->Print(
+        "\n"
+        "+ (nonnull $classname$ *)ofWith$parameter_type$:"
+        "($nonnull_type$)value {\n"
+        "  return $classname$_ofWith$parameter_type$_(value);\n"
+        "}\n",
+        "classname", ClassName(descriptor_), "parameter_type",
+        GetParameterType(value_field), "nonnull_type",
+        GetNonNullType(value_field));
+  }
   printer->Print(
       "\n"
       "// Minimal metadata for runtime access to Java class name.\n"
@@ -455,6 +489,20 @@ void MessageLiteGenerator::GenerateSource(io::Printer* printer) {
       "$classname$_descriptor_, input, registry);\n"
       "}\n",
       "classname", ClassName(descriptor_));
+
+  if (java::IsWrappersProtoFile(descriptor_->file())) {
+    const FieldDescriptor* value_field = descriptor_->field(0);
+    printer->Print(
+        "\n"
+        "$classname$ * _Nonnull $classname$_ofWith$parameter_type$_("
+        "$storage_type$ value) {\n"
+        "  return [[$classname$_newBuilder() setValueWith$parameter_type$:value]"
+        " build];\n"
+        "}\n",
+        "classname", ClassName(descriptor_), "parameter_type",
+        GetParameterType(value_field), "storage_type",
+        GetStorageType(value_field));
+  }
 
   for (int i = 0; i < descriptor_->oneof_decl_count(); i++) {
     OneofGenerator(descriptor_->oneof_decl(i)).GenerateSource(printer);

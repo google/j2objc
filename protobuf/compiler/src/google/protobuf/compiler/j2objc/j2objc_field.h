@@ -53,6 +53,11 @@ void CollectSourceImportsForField(std::set<std::string>* imports,
 void GenerateObjcClassRef(
     io::Printer *printer, const FieldDescriptor *descriptor);
 
+// Expose for use by MessageGenerator.
+std::string GetParameterType(const FieldDescriptor* descriptor);
+std::string GetStorageType(const FieldDescriptor* descriptor);
+std::string GetNonNullType(const FieldDescriptor* descriptor);
+
 class FieldGenerator {
  public:
   FieldGenerator(const FieldDescriptor *descriptor);
