@@ -434,7 +434,7 @@ void EnumGenerator::GenerateSource(io::Printer* printer) {
 
   if (!descriptor_->is_closed()) {
     printer->Print(
-        "  if (value_ == $classname$_Value_UNRECOGNIZED) {\n"
+        "  if (self == $classname$_get_UNRECOGNIZED()) {\n"
         "    @throw create_JavaLangIllegalStateException_initWithNSString_(\n"
         "        @\"Can't get the descriptor of an unrecognized enum "
         "value.\");\n"

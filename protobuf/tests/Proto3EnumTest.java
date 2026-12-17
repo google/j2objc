@@ -94,6 +94,8 @@ public class Proto3EnumTest extends ProtobufTest {
     assertThat(Greetings.ENUM_TYPE_NAME_UNKNOWN.getNumber()).isEqualTo(0);
     assertThat(Greetings.HELLO.getNumber()).isEqualTo(1);
     assertThat(Greetings.GOODBYE.getNumber()).isEqualTo(-1);
+    assertThat(Greetings.GOODBYE.getValueDescriptor().getNumber()).isEqualTo(-1);
+    assertThat(Greetings.GOODBYE.getValueDescriptor().getName()).isEqualTo("GOODBYE");
 
     assertThat(Greetings.forNumber(0)).isEqualTo(Greetings.ENUM_TYPE_NAME_UNKNOWN);
     assertThat(Greetings.forNumber(1)).isEqualTo(Greetings.HELLO);
