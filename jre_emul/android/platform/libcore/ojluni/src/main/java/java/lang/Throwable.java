@@ -1186,5 +1186,41 @@ public class Throwable extends NSException implements Serializable {
     - (NSUInteger)hash {
       return (NSUInteger)self;
     }
+
+    #ifdef J2OBJC_EXCEPTION_PREPROCESSING
+    + (void)load {
+      JavaThrowable_InstallExceptionPreprocessor();
+    }
+
+    - (id)java_clone {
+      JavaThrowable_LockForPreprocessing(self);
+      @try {
+        // Hold self's sidetable lock while copying so the clone cannot observe a partially
+        // initialized NSException reserved dictionary. After cloning, self and the clone hash to
+        // their own sidetable stripes; CoreFoundation does not mutate reserved once populated.
+        return [super java_clone];
+      } @finally {
+        JavaThrowable_UnlockAfterPreprocessing(self);
+      }
+    }
+
+    - (NSArray<NSNumber *> *)callStackReturnAddresses {
+      JavaThrowable_LockForPreprocessing(self);
+      @try {
+        return RETAIN_AND_AUTORELEASE([super callStackReturnAddresses]);
+      } @finally {
+        JavaThrowable_UnlockAfterPreprocessing(self);
+      }
+    }
+
+    - (NSArray<NSString *> *)callStackSymbols {
+      JavaThrowable_LockForPreprocessing(self);
+      @try {
+        return RETAIN_AND_AUTORELEASE([super callStackSymbols]);
+      } @finally {
+        JavaThrowable_UnlockAfterPreprocessing(self);
+      }
+    }
+    #endif
     ]-*/
 }

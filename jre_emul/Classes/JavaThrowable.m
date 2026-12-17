@@ -28,6 +28,11 @@
 
 #import <execinfo.h>
 #import <objc/objc-exception.h>
+#ifdef J2OBJC_EXCEPTION_PREPROCESSING
+#import "java/lang/Throwable.h"
+#import <pthread.h>
+#import <stdint.h>
+#endif  // J2OBJC_EXCEPTION_PREPROCESSING
 
 #ifndef MAX_STACK_FRAMES
 // This defines the upper limit of the stack frames for any exception.
@@ -146,27 +151,79 @@ jarray Java_java_lang_Throwable_nativeGetStackTrace(
 // dangerously, these Java "error" exceptions may be thrown for the first time later from other
 // threads or even concurrently.
 //
-// There is no direct public API to allow access to CoreFoundation's preprocessor directly, but
-// we can install our own preprocessor and use that to get access to the whole preprocessor
-// chain.
+// There is no direct public API to allow access to CoreFoundation's preprocessor directly, and
+// invoking the preprocessor chain at allocation time triggers Crashpad's exception sinkhole
+// detector when allocating unthrown exceptions on dispatch queues. Instead, we install our own
+// preprocessor and serialize calls to the rest of the preprocessor chain using a striped sidetable
+// of recursive mutexes when a JavaLangThrowable is thrown.
 //
-// If that fails we will use NSExceptionOmitCallstacks as a fallback. Note that omitting stacks,
-// causes our exceptions to violate some nonnull declared NSException properties. However, this
-// appears to be true even of the base class, and so must be something exception handlers and
-// other preprocessors must already deal with in practice.
+// If installing our preprocessor fails we will use NSExceptionOmitCallstacks as a fallback. Note
+// that omitting stacks causes our exceptions to violate some nonnull declared NSException
+// properties. However, this appears to be true even of the base class, and so must be something
+// exception handlers and other preprocessors must already deal with in practice.
 //
 // NSLog(@"%@", [[[NSException alloc] initWithName:@"foo" reason:nil userInfo:nil]
 //                  callStackReturnAddresses]);
 //
 #ifdef J2OBJC_EXCEPTION_PREPROCESSING
+#define THROWABLE_LOCK_POWER 6
+#define THROWABLE_NLOCKS (1 << THROWABLE_LOCK_POWER)
+#define THROWABLE_LOCK_MASK (THROWABLE_NLOCKS - 1)
+
+static dispatch_once_t gPreprocessLocksOnce = 0;
+static pthread_mutex_t gPreprocessLocks[THROWABLE_NLOCKS];
 static dispatch_once_t gExceptionPreprocessorOnce = 0;
 static objc_exception_preprocessor gNextExceptionPreprocessor = nullptr;
 
+static void InitPreprocessLocks(void) {
+  dispatch_once(&gPreprocessLocksOnce, ^{
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    // Recursive so same-thread re-entry (e.g., callStackSymbols calling callStackReturnAddresses,
+    // or an internal caught throw hashing to the same stripe) cannot deadlock or trap.
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    for (size_t i = 0; i < THROWABLE_NLOCKS; i++) {
+      pthread_mutex_init(&gPreprocessLocks[i], &attr);
+    }
+    pthread_mutexattr_destroy(&attr);
+  });
+}
+
+static pthread_mutex_t *PreprocessLockForObject(id obj) {
+  InitPreprocessLocks();
+  uintptr_t ptr = (uintptr_t)(ARCBRIDGE void *)obj;
+  size_t index = ((ptr >> 5) ^ (ptr >> 13)) & THROWABLE_LOCK_MASK;
+  return &gPreprocessLocks[index];
+}
+
+void JavaThrowable_LockForPreprocessing(id obj) {
+  if (obj) {
+    pthread_mutex_lock(PreprocessLockForObject(obj));
+  }
+}
+
+void JavaThrowable_UnlockAfterPreprocessing(id obj) {
+  if (obj) {
+    pthread_mutex_unlock(PreprocessLockForObject(obj));
+  }
+}
+
 // Static but named to make it clearer in stacktraces.
 static id J2ObjCThrowableExceptionPreprocessor(id exception) {
-  // Pure passthrough. gNextExceptionPreprocessor safe because it is guarded by the dispatch_once
-  // below.
+  // Serialize preprocessing per Throwable via the striped sidetable so concurrent throws of the
+  // same exception cannot race inside CoreFoundation's __exceptionPreprocess(), then unlock
+  // before stack unwinding begins. Use @try/@finally so a throwing downstream preprocessor or
+  // subclass getter (e.g., -userInfo) cannot leak a shared sidetable stripe lock.
+  // gNextExceptionPreprocessor is safe because it is guarded by the dispatch_once below.
   if (gNextExceptionPreprocessor) {
+    if ([exception isKindOfClass:[JavaLangThrowable class]]) {
+      JavaThrowable_LockForPreprocessing(exception);
+      @try {
+        return gNextExceptionPreprocessor(exception);
+      } @finally {
+        JavaThrowable_UnlockAfterPreprocessing(exception);
+      }
+    }
     return gNextExceptionPreprocessor(exception);
   } else {
     return exception;
@@ -174,15 +231,9 @@ static id J2ObjCThrowableExceptionPreprocessor(id exception) {
 }
 
 static BOOL InstallPreprocessor(void) {
-  // Install our preprocessor as late as possible (first Java exception). This gives us the best
-  // chance of being the top of the exception preprocessing chain, which increases our chances
-  // of executing all preprocessing at allocation time (like Java) as well as ensuring as much
-  // thread safety as we can with the limited tools we have.
-  //
-  // Preprocessors will run a second time if the exception is thrown, the hope is that they
-  // have the same basic thread safety as CoreFoundation __exceptionPreprocess() and don't mutate
-  // the object a second time.
   dispatch_once(&gExceptionPreprocessorOnce, ^{
+    InitPreprocessLocks();
+
     // "Tickle" CoreFoundation in order to try to be sure that it has already installed
     // its preprocessor. The conditions for this are not documented, but it seems reasonable
     // to assume it happens on framework initialization. There is no documented relationship
@@ -214,10 +265,8 @@ static BOOL InstallPreprocessor(void) {
   return gNextExceptionPreprocessor != nullptr;
 }
 
-static void PrePreprocessException(id exception) {
-  if (InstallPreprocessor() && gNextExceptionPreprocessor) {
-    gNextExceptionPreprocessor(exception);
-  }
+void JavaThrowable_InstallExceptionPreprocessor(void) {
+  (void)InstallPreprocessor();
 }
 
 #endif  // J2OBJC_EXCEPTION_PREPROCESSING
@@ -229,12 +278,10 @@ void NSException_initWithNSString_(NSException *self, NSString *message) {
   NSString *clsName = [[self java_getClass] getName];
   NSString *reason = message ? [NSString stringWithFormat:@"%@: %@", clsName, message] : clsName;
   NSDictionary *userInfo = nil;
-  BOOL preprocessingAvailable = NO;
 
 #ifdef J2OBJC_EXCEPTION_PREPROCESSING
-  preprocessingAvailable = InstallPreprocessor();
-  if (!preprocessingAvailable) {
-    // If no preprocessors ran then the safest thing we can do is omit callstacks.
+  if (!InstallPreprocessor()) {
+    // If our preprocessor is not installed then the safest thing we can do is omit callstacks.
     userInfo = @{
       @"NSExceptionOmitCallstacks" : @YES,
     };
@@ -246,10 +293,4 @@ void NSException_initWithNSString_(NSException *self, NSString *message) {
   // class clusters and other scenarios. In practice, however, it seems that
   // NSException doesn't do that.
   [self initWithName:[[self class] description] reason:reason userInfo:userInfo];
-
-#ifdef J2OBJC_EXCEPTION_PREPROCESSING
-  if (preprocessingAvailable) {
-    PrePreprocessException(self);
-  }
-#endif  // J2OBJC_EXCEPTION_PREPROCESSING
 }
