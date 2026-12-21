@@ -25,7 +25,7 @@ import java.util.List;
 public class CompilationUnit extends TreeNode {
 
   private final TranslationEnvironment env;
-  private final String sourceFilePath;
+  private String sourceFilePath;
   private final String mainTypeName;
   private final String source;
   private final int[] newlines;
@@ -79,6 +79,10 @@ public class CompilationUnit extends TreeNode {
 
   public String getSourceFilePath() {
     return sourceFilePath;
+  }
+
+  public void setSourceFilePath(String sourceFilePath) {
+    this.sourceFilePath = java.util.Objects.requireNonNull(sourceFilePath);
   }
 
   public String getMainTypeName() {

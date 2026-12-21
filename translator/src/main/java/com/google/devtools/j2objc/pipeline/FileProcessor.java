@@ -150,6 +150,11 @@ abstract class FileProcessor {
     if (closureQueue != null) {
       closureQueue.addProcessedName(FileUtil.getQualifiedMainTypeName(file, unit));
     }
+    if (!file.getOriginalLocation().equals(input.getOriginalSourcePath())) {
+      // Restore the original source path after J2ObjCIncompatible stripping so
+      // temporary directory names do not leak into #line directives or diagnostics.
+      unit.setSourceFilePath(input.getOriginalSourcePath());
+    }
     try {
       processConvertedTree(input, unit);
       outputs.add(input);
